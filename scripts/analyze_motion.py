@@ -16,25 +16,24 @@ import pandas as pd
 DT = 0.04
 
 
-def approach_phases(root):
-    """Position, velocity and frame range until the gripper closes."""
-    for path in sorted(pathlib.Path(root).rglob("*.parquet")):
-        data = pd.read_parquet(path)
-        action = np.stack(data["action"])
-        env = np.stack(data["observation.environment_state"])
-        pos, vel = env[:, :3], env[:, -3:]
-        moved = np.linalg.norm(action[:, :3] - action[0, :3], axis=1) > 0.01
-        jump = np.linalg.norm(np.diff(pos, axis=0), axis=1) > 0.06  # another object
-        ends = [np.flatnonzero(jump)[:1] + 1]
-        ends += [np.flatnonzero(action[:, 6] < 0)[:1]]
-        ends += [np.flatnonzero(pos[:, 2] > pos[0, 2] + 0.03)[:1]]
-        end = int(min(np.concatenate([*ends, [len(pos)]])))
-        start = int(np.argmax(moved)) if moved.any() else end
-        yield pos, vel, start, end
+def approach_phase(path):
+    """Position, velocity and the frames from the arm's first move to the first grasp."""
+    data = pd.read_parquet(path)
+    action = np.stack(data["action"])
+    env = np.stack(data["observation.environment_state"])
+    pos, vel = env[:, :3], env[:, -3:]
+    moved = np.linalg.norm(action[:, :3] - action[0, :3], axis=1) > 0.01
+    jump = np.linalg.norm(np.diff(pos, axis=0), axis=1) > 0.06  # another object
+    ends = [np.flatnonzero(jump)[:1] + 1]
+    ends += [np.flatnonzero(action[:, 6] < 0)[:1]]
+    ends += [np.flatnonzero(pos[:, 2] > pos[0, 2] + 0.03)[:1]]
+    end = int(min(np.concatenate([*ends, [len(pos)]])))
+    start = int(np.argmax(moved)) if moved.any() else end
+    return pos, vel, start, end
 
 
 def main(args):
-    phases = list(approach_phases(args.data))
+    phases = [approach_phase(p) for p in sorted(pathlib.Path(args.data).rglob("*.parquet"))]
     if not phases:
         raise SystemExit(f"No trajectories in {args.data}")
     print(f"{len(phases)} episodes, objects faster than {args.min_speed} m/s, mean / p90 cm")

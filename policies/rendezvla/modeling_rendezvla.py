@@ -1,3 +1,4 @@
+import copy
 import logging
 import time as clock
 
@@ -13,6 +14,7 @@ from policies.dynamicvla.modeling_dynamicvla import (
     standardise_state_dict,
 )
 from policies.rendezvla.configuration_rendezvla import RendezVLAConfig
+from policies.rendezvla.feedback import FeedbackGain
 from policies.rendezvla.forecaster import (
     KinematicResidualForecaster,
     RendezvousConditioner,
@@ -22,7 +24,7 @@ from policies.rendezvla.forecaster import (
 )
 from policies.rendezvla.refresh import Track, TrackCorrector
 
-NEW_MODULES = ("model.forecaster.", "model.rendezvous.")
+NEW_MODULES = ("model.forecaster.", "model.rendezvous.", "model.feedback.")
 
 
 class RendezFlowMatching(VLAFlowMatching):
@@ -30,6 +32,8 @@ class RendezFlowMatching(VLAFlowMatching):
         # Checked here: the config object is filled field by field after its creation
         if config.forecast_horizon < config.chunk_size:
             raise ValueError("forecast_horizon must cover the action chunk")
+        if config.refresh_mode not in ("gain", "shift"):
+            raise ValueError(f"Unknown refresh_mode: {config.refresh_mode}")
         super().__init__(config)
         self.forecaster = KinematicResidualForecaster(
             in_dim=self.vlm_with_expert.vlm_config.text_config.hidden_size,
@@ -46,6 +50,8 @@ class RendezFlowMatching(VLAFlowMatching):
             self.vlm_with_expert.expert_hidden_size,
             config.chunk_size,
         )
+        # Trained by scripts/train_feedback.py; until then its correction is zero
+        self.feedback = FeedbackGain().requires_grad_(False)
         if config.train_forecaster_only:
             for name, param in self.named_parameters():
                 param.requires_grad = name.startswith("forecaster.")
@@ -94,8 +100,12 @@ class RendezFlowMatching(VLAFlowMatching):
     def sample_with_forecast(
         self, images, img_masks, lang_tokens, lang_masks, state, noise=None
     ):
-        b, device = state.shape[0], state.device
-        prefix = self._embed_prefix(images, img_masks, lang_tokens, lang_masks, state)
+        return self.sample_from_prefix(
+            self._embed_prefix(images, img_masks, lang_tokens, lang_masks, state), noise
+        )
+
+    def sample_from_prefix(self, prefix, noise=None):
+        b, device = prefix[0].shape[0], prefix[0].device
         forecast = self.forecaster(prefix[0], prefix[1])
         cond = self._condition(forecast)
         masks, cache = self._encode_prefix(*prefix)
@@ -212,14 +222,25 @@ class RendezVLAPolicy(DynamicVLAPolicy):
         return loss, info
 
     # ------------------------------------------------------------------ inference
+    def _release_model(self):
+        # The action process keeps the small feedback network. In a list, so that moving
+        # the policy to a device leaves it on the CPU, where the actions are
+        self._gain = [copy.deepcopy(self.model.feedback).float().cpu()]
+        super()._release_model()
+        self._corrector.gain = self._gain_or_none()
+
+    def _gain_or_none(self):
+        gain = getattr(self, "_gain", None)
+        return gain[0] if gain and self.config.refresh_mode == "gain" else None
+
     def reset(self):
         super().reset()
-        self._episode = getattr(self, "_episode", -1) + 1
         self._corrector = TrackCorrector(
             self.config.refresh_lead,
             self.config.refresh_sigma,
             self.config.refresh_max_shift,
             self.config.refresh_smooth,
+            self._gain_or_none(),
         )
         if hasattr(self, "fast_in"):
             self.fast_in.clear()
@@ -232,13 +253,14 @@ class RendezVLAPolicy(DynamicVLAPolicy):
         return self._to_track(fc, ee_pos, batch)
 
     @staticmethod
-    def _to_track(forecast, ee_pos, batch):
+    def _to_track(forecast, ee_pos, batch, actions=None):
         # CPU tensors: CUDA tensors cannot cross the process boundary
         return Track(
             batch.get("episode", 0),
             batch["index"],
             (forecast.pos + ee_pos[:, None]).float().cpu(),
             forecast.log_sigma.float().cpu(),
+            None if actions is None else actions[..., :3].float().cpu(),
         )
 
     def _sample_actions(
@@ -249,8 +271,10 @@ class RendezVLAPolicy(DynamicVLAPolicy):
         )
         return actions
 
-    def _plan_info(self, batch):
-        return self._to_track(self._last_forecast, batch["raw_state"][:, :3], batch)
+    def _plan_info(self, batch, actions):
+        return self._to_track(
+            self._last_forecast, batch["raw_state"][:, :3], batch, actions
+        )
 
     @classmethod
     @torch.no_grad()

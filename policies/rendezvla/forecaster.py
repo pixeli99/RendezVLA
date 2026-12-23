@@ -75,18 +75,18 @@ class KinematicResidualForecaster(nn.Module):
         self.register_buffer("t", torch.arange(horizon).float() * dt, persistent=False)
 
     @staticmethod
-    def _position(length, dim, device):
-        pos = torch.arange(length, device=device).float()[:, None]
+    def _position(valid, dim):
+        # Counts valid tokens only: the padding of the instruction must not move the state
+        pos = (valid.cumsum(dim=1) - 1).float()[..., None]
         freq = torch.exp(
-            torch.arange(0, dim, 2, device=device).float() * (-math.log(1e4) / dim)
+            torch.arange(0, dim, 2, device=valid.device).float()
+            * (-math.log(1e4) / dim)
         )
         return torch.cat([torch.sin(pos * freq), torch.cos(pos * freq)], dim=-1)
 
     def forward(self, tokens: torch.Tensor, valid: torch.Tensor) -> Forecast:
         memory = self.proj_in(self.norm_in(tokens.to(self.proj_in.weight.dtype)))
-        memory = memory + self._position(
-            memory.shape[1], memory.shape[2], memory.device
-        ).to(memory.dtype)
+        memory = memory + self._position(valid, memory.shape[2]).to(memory.dtype)
         q = self.queries.expand(len(memory), -1, -1)
         for block in self.blocks:
             q = block(q, memory, ~valid)

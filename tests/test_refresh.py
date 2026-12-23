@@ -1,5 +1,8 @@
+import dataclasses
+
 import torch
 
+from policies.rendezvla.feedback import FeedbackGain
 from policies.rendezvla.refresh import Track, TrackCorrector
 
 H = 28
@@ -78,3 +81,30 @@ def test_starts_over_with_a_new_plan():
 
 def test_without_a_plan_the_action_is_untouched():
     assert torch.equal(corrector()(action(), 0, None), action())
+
+
+def test_keeps_the_last_shift_when_the_gripper_closes():
+    c = corrector()
+    c.update(track(4, offset=0.05))
+    before = shift(c, action(), 8, track(0))
+    c.update(track(7, offset=0.12))
+    torch.testing.assert_close(shift(c, action(-1.0), 9, track(0)), before)
+
+
+def plan(index, **kw):
+    return dataclasses.replace(track(index, **kw), actions=torch.zeros(1, 20, 3))
+
+
+def test_learned_gain_replaces_the_shift():
+    gain = FeedbackGain()
+    c = corrector(gain=gain)
+    c.update(track(4, offset=0.05))
+    assert shift(c, action(), 8, plan(0)).abs().max() == 0  # untrained
+    # A constant gain that follows half of the deviation at the moment of effect
+    with torch.no_grad():
+        gain.net[-1].bias.view(3, 12)[:, 6:9] = 0.5 * torch.eye(3)
+    torch.testing.assert_close(
+        shift(c, action(), 8, plan(0)), torch.tensor([0.025, 0, 0]), atol=1e-6, rtol=0
+    )
+    c.update(track(6, velocity=0.0))  # back on the expected path
+    assert shift(c, action(), 9, plan(0)).abs().max() < 1e-7

@@ -25,7 +25,8 @@ class RendezVLAConfig(DynamicVLAConfig):
     rendezvous_cond: bool = True
     # Refresh (streaming inference only)
     refresh: bool = False
+    refresh_mode: str = "gain"  # "gain": learned feedback; "shift": move with the object
     refresh_lead: int = 6  # steps from command to effect
-    refresh_sigma: float = 0.05  # metres; forecast std at which the correction is halved
-    refresh_max_shift: float = 0.15  # metres
-    refresh_smooth: float = 0.5
+    refresh_sigma: float = 0.05  # "shift" only; metres, std that halves the correction
+    refresh_max_shift: float = 0.3  # metres
+    refresh_smooth: float = 0.5  # "shift" only

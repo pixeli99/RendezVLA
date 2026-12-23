@@ -155,8 +155,8 @@ def main(args):
     fast = again.forecast_track(obs)
     raw = batch["observation.state"][:, -1]
     with torch.no_grad():
-        again._get_action_chunk(again._prepare_batch({**obs, "raw_state": raw}), noise)
-    plan = again._plan_info({**obs, "raw_state": raw})
+        acts = again._get_action_chunk(again._prepare_batch({**obs, "raw_state": raw}), noise)
+    plan = again._plan_info({**obs, "raw_state": raw}, acts)
     assert torch.equal(fast.pos, plan.pos)
 
     one = {k: v[:1] if isinstance(v, (torch.Tensor, list)) else v for k, v in obs.items()}

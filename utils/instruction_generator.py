@@ -18,7 +18,8 @@ class InstructionGenerator:
             inst_metadata = json.loads(inst_metadata)
 
         tmpl = InstructionGenerator._get_instruction_template(inst_metadata["task"])
-        object_desc = random.choice(inst_metadata.get("objects", [""]))
+        # A few DOM tasks come with an empty list of object names
+        object_desc = random.choice(inst_metadata.get("objects") or ["object"])
         container_desc = random.choice(inst_metadata.get("containers", [""]))
         return tmpl.format_map({"object": object_desc, "container": container_desc})
 

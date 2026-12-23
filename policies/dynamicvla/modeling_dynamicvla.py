@@ -346,6 +346,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         self._queues = {ACTION: deque(maxlen=self.config.n_action_steps)}
         self._obs_index = 0
         self._action_index = 0
+        self._episode = getattr(self, "_episode", -1) + 1
         if hasattr(self, "q_in"):
             self.q_in.clear()  # Clear the input queue
         if hasattr(self, "q_out") and not self.q_out.empty():
@@ -356,11 +357,13 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         wrapper = cls.from_pretrained(
             pretrained_model, config=vla_cfg, ckpt_filename=pretrained_model
         )
-        # Remove unnecessary components to reduce VRAM
-        del wrapper.language_tokenizer, wrapper.model
-        torch.cuda.empty_cache()
-
+        wrapper._release_model()
         return wrapper
+
+    def _release_model(self):
+        # Remove unnecessary components to reduce VRAM
+        del self.language_tokenizer, self.model
+        torch.cuda.empty_cache()
 
     @classmethod
     @torch.no_grad()
@@ -429,7 +432,8 @@ class DynamicVLAPolicy(PreTrainedPolicy):
                 {
                     "actions": actions.transpose(0, 1).cpu(),
                     "index": index,
-                    "plan": vla_model._plan_info(batch),
+                    "episode": batch.get("episode"),
+                    "plan": vla_model._plan_info(batch, actions),
                 }
             )
 
@@ -492,7 +496,7 @@ class DynamicVLAPolicy(PreTrainedPolicy):
 
         return actions
 
-    def _plan_info(self, batch):
+    def _plan_info(self, batch, actions):
         """What the chunk assumed about the world; travels with its actions."""
         return None
 
@@ -539,11 +543,15 @@ class DynamicVLAPolicy(PreTrainedPolicy):
         # NOTE: This function does not do any GPU computation.
         assert "index" in batch
         # Put the latest observation into the input dict
+        batch = {**batch, "episode": self._episode}
         self.q_in.update({"obs": (batch, noise)})
 
         actions = None
         if not self.q_out.empty():
             actions = self.q_out.get_nowait()
+            # An inference that started before the reset may finish after it
+            if actions.get("episode") != self._episode:
+                actions = None
 
         # Merge actions into the queue
         if actions is not None:

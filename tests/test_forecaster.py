@@ -75,3 +75,13 @@ def test_labels_stop_when_the_target_object_changes():
 def test_labels_stop_at_the_grasp():
     gripper = torch.tensor([[1.0, 1.0, -1.0, 1.0], [1.0] * 4])
     assert before_grasp(gripper, 6).tolist() == [[True] * 2 + [False] * 4, [True] * 6]
+
+
+def test_amount_of_padding_does_not_matter():
+    net = make().eval()
+    x = torch.randn(1, 9, 32)
+    short = net(x, torch.ones(1, 9, dtype=torch.bool)).pos
+    padded = torch.cat([x[:, :6], torch.randn(1, 5, 32), x[:, 6:]], dim=1)
+    valid = torch.ones(1, 14, dtype=torch.bool)
+    valid[:, 6:11] = False
+    torch.testing.assert_close(net(padded, valid).pos, short)
